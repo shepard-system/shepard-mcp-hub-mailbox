@@ -105,7 +105,11 @@ async def watch(hub, token, provider, session_id, pid):
                 while alive(pid):
                     args = {"token": token, "timeout": 30, "ack": acked}
                     messages = (await hub.call_tool("mailbox_wait", args)).data["messages"]
-                    acked = [m["id"] for m in messages if await wake(provider, session_id, m)]
+                    acked = []
+                    for message in messages:
+                        if not await wake(provider, session_id, message):
+                            break  # Fetch pending headers again to skip read or expired mail.
+                        acked.append(message["id"])
                     if messages and not acked:
                         # Busy Codex thread: retry later. Ack first, without sleeping: a watcher
                         # restart before the ack wakes again (at-least-once; the notice says to
