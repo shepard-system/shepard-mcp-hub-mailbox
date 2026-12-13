@@ -14,6 +14,8 @@ from uuid import uuid4
 
 from fastmcp.exceptions import ToolError
 
+from . import votes
+
 MAX_TEXT = 65536
 MAX_THREAD = 200  # message copies per thread: stops agents that wake each other forever
 PROVIDERS = ("claude", "codex", "generic")
@@ -38,13 +40,13 @@ def _dict(cursor, row):
     return {col[0]: value for col, value in zip(cursor.description, row)}
 
 
-class Store:
+class Store(votes.Votes):
     def __init__(self, path, ttl):
-        self.path, self.ttl = Path(path), ttl
+        self.path, self.ttl, self.clock = Path(path), ttl, time.time
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with self.db() as db:
             db.execute("PRAGMA journal_mode=WAL")
-            db.executescript(SCHEMA)
+            db.executescript(SCHEMA + votes.SCHEMA)
 
     @classmethod
     def from_env(cls):
