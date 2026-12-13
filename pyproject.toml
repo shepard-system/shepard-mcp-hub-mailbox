@@ -11,6 +11,9 @@ authors = [
 requires-python = ">=3.14"
 dependencies = ["fastmcp>=4.2.9", "websockets>=14"]
 
+[project.scripts]
+shepard-mailbox = "shepard_mcp_hub_mailbox.hook:main"
+
 # Replaces mcp.yaml: the key is the server id and the hub's tool prefix ("mailbox_").
 [project.entry-points."shepard.servers"]
 mailbox = "shepard_mcp_hub_mailbox.server:mcp"
