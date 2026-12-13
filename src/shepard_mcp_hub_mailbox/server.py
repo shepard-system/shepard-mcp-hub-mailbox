@@ -45,14 +45,14 @@ def list_agents() -> dict:
 
 
 @mcp.tool
-def send(token: Token, to: Name, content: Text) -> dict:
-    """Send a message to another live mailbox."""
+def send(token: Token, to: Annotated[list[Name], Field(min_length=1, max_length=8)], content: Text) -> dict:
+    """Start a thread with one or more live mailboxes. Each gets a copy; replies go to the whole thread."""
     return store.send(token, content, to=to)
 
 
 @mcp.tool
 def reply(token: Token, message_id: Annotated[str, Field(min_length=1)], content: Text) -> dict:
-    """Reply to an incoming message in its thread."""
+    """Reply to everyone live in the thread of an incoming message."""
     return store.send(token, content, reply_to=message_id)
 
 

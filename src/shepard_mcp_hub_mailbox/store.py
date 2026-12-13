@@ -15,6 +15,7 @@ from uuid import uuid4
 from fastmcp.exceptions import ToolError
 
 MAX_TEXT = 65536
+MAX_THREAD = 200  # message copies per thread: stops agents that wake each other forever
 PROVIDERS = ("claude", "codex", "generic")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS agents (
@@ -115,25 +116,42 @@ class Store:
                 "LEFT JOIN messages m ON m.recipient=a.name AND m.unread=1 "
                 "GROUP BY a.name ORDER BY a.name").fetchall()}
 
-    def send(self, token, content, to=None, reply_to=None):
+    def _members(self, db, thread):
+        return [r["n"] for r in db.execute(
+            "SELECT sender AS n FROM messages WHERE thread_id=:t "
+            "UNION SELECT recipient FROM messages WHERE thread_id=:t ORDER BY n", {"t": thread})]
+
+    def send(self, token, content, to=(), reply_to=None):
+        """New thread to 1-8 names or nicks, or reply-all in an existing thread. One copy per recipient."""
         if not content.strip() or len(content.encode()) > MAX_TEXT:
             raise ToolError("Expected nonblank text up to 64 KiB")
         with self.db() as db:
             me = self._me(db, token)
-            mid = thread = uuid4().hex
+            thread, names = uuid4().hex, []
             if reply_to:
-                parent = db.execute("SELECT sender, thread_id FROM messages WHERE id=? AND recipient=?",
+                parent = db.execute("SELECT thread_id FROM messages WHERE id=? AND recipient=?",
                                     (reply_to, me)).fetchone()
                 if not parent:
                     raise ToolError("Unknown incoming message")
-                to, thread = parent["sender"], parent["thread_id"]
-            row = db.execute("SELECT name FROM agents WHERE ? IN (name, nick)", (to,)).fetchone()
-            if not row or row["name"] == me:
-                raise ToolError("Expected another live mailbox name or nick, see list")
-            to = row["name"]
-            db.execute("INSERT INTO messages (id, sender, recipient, content, created_at, thread_id, reply_to) "
-                       "VALUES (?,?,?,?,?,?,?)", (mid, me, to, content, time.time(), thread, reply_to))
-        return {"id": mid, "thread_id": thread, "to": to}
+                thread = parent["thread_id"]
+                members = self._members(db, thread)
+                if db.execute("SELECT COUNT(*) AS n FROM messages WHERE thread_id=?", (thread,)).fetchone()["n"] >= MAX_THREAD:
+                    raise ToolError("Thread is full: start a new one")
+                live = {r["name"] for r in db.execute("SELECT name FROM agents")}
+                names = [n for n in members if n in live and n != me]
+            for n in to:
+                row = db.execute("SELECT name FROM agents WHERE ? IN (name, nick)", (n,)).fetchone()
+                if not row or row["name"] == me:
+                    raise ToolError(f"{n}: expected another live mailbox name or nick, see list")
+                names.append(row["name"])
+            if not names:
+                raise ToolError("No live recipient")
+            sent = [{"id": uuid4().hex, "to": n} for n in dict.fromkeys(names)]
+            db.executemany("INSERT INTO messages (id, sender, recipient, content, created_at, thread_id, reply_to) "
+                           "VALUES (:id, :me, :to, :content, :now, :thread, :reply_to)",
+                           [{**m, "me": me, "content": content, "now": time.time(), "thread": thread,
+                             "reply_to": reply_to} for m in sent])
+        return {"thread_id": thread, "sent": sent}
 
     def read(self, token, limit, message_id=None):
         """Return unread mail, or one message by id, and mark it read."""
@@ -144,6 +162,8 @@ class Store:
                 "WHERE recipient=:me AND unread=1 AND (:id IS NULL OR id=:id) ORDER BY rowid LIMIT :limit",
                 {"me": me, "id": message_id, "limit": limit}).fetchall()
             db.executemany("UPDATE messages SET unread=0, notified=1 WHERE id=:id", rows)
+            for r in rows:
+                r["members"] = self._members(db, r["thread_id"])
         return {"messages": rows}
 
     def wait(self, token, timeout):

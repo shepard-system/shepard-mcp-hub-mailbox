@@ -1,0 +1,62 @@
+"""Store check without a hub: run `uv run python tests/test_store.py`, must print "ok"."""
+
+import tempfile
+from pathlib import Path
+
+from fastmcp.exceptions import ToolError
+
+from shepard_mcp_hub_mailbox import store as store_module
+from shepard_mcp_hub_mailbox.store import Store
+
+
+def fails(call):
+    try:
+        call()
+    except ToolError:
+        return True
+    return False
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    s = Store(Path(tmp) / "mail.db", ttl=600)
+    a, b, c, d = (s.register("claude", f"session-{i}00000", f"/w/p{i}") for i in "abcd")
+    s.profile(b["token"], "bee", "")
+
+    # Pair thread behaves as before.
+    pair = s.send(a["token"], "hi", to=["bee"])
+    assert [m["to"] for m in pair["sent"]] == [b["name"]]
+    [msg] = s.read(b["token"], 10)["messages"]
+    assert msg["members"] == sorted([a["name"], b["name"]])
+    back = s.send(b["token"], "hello", reply_to=msg["id"])
+    assert [m["to"] for m in back["sent"]] == [a["name"]] and back["thread_id"] == pair["thread_id"]
+    s.read(a["token"], 10)
+
+    # Fan-out: one copy each, shared thread, duplicates dropped.
+    group = s.send(a["token"], "all", to=[b["name"], "bee", c["name"], d["name"]])
+    assert [m["to"] for m in group["sent"]] == [b["name"], c["name"], d["name"]]
+    assert len({m["id"] for m in group["sent"]}) == 3
+    [cm] = s.read(c["token"], 10)["messages"]
+    assert cm["thread_id"] == group["thread_id"] and len(cm["members"]) == 4
+
+    # Reply-all skips a member that left.
+    s.unregister(d["token"])
+    r = s.send(c["token"], "re", reply_to=cm["id"])
+    assert sorted(m["to"] for m in r["sent"]) == sorted([a["name"], b["name"]])
+
+    # One unknown recipient: nothing is sent.
+    before = s.agents()["agents"]
+    assert fails(lambda: s.send(a["token"], "x", to=[b["name"], "nobody"]))
+    assert fails(lambda: s.send(a["token"], "x", to=[a["name"]]))
+    assert s.agents()["agents"] == before
+
+    # Loop guard: ping, pong, ping, pong, then the thread is full.
+    s.read(a["token"], 100), s.read(b["token"], 100)
+    store_module.MAX_THREAD = 4
+    s.send(a["token"], "ping", to=[b["name"]])
+    for who in (b, a, b):
+        [m] = s.read(who["token"], 10)["messages"]
+        s.send(who["token"], "again", reply_to=m["id"])
+    [m] = s.read(a["token"], 10)["messages"]
+    assert fails(lambda: s.send(a["token"], "again", reply_to=m["id"]))
+
+print("ok")
