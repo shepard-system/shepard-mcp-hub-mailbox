@@ -1,10 +1,11 @@
 """Mailbox tools: a thin MCP layer over Store. The hub loads `mcp` through the entry point in pyproject.toml."""
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, TypedDict
 
 from fastmcp import FastMCP
 from pydantic import Field
 
+from . import votes
 from .store import Store
 
 mcp = FastMCP("mailbox")
@@ -14,6 +15,13 @@ Token = Annotated[str, Field(description="Your private mailbox token from the se
 Name = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$", description="Mailbox name or nick from list")]
 Text = Annotated[str, Field(description="Plain text up to 64 KiB")]
 Limit = Annotated[int, Field(ge=1, le=100, description="Maximum messages")]
+Option = Annotated[str, Field(min_length=1, max_length=votes.MAX_OPTION)]
+
+
+class BallotItem(TypedDict):
+    option: str
+    choice: Literal["yes", "no"]
+    reason: Annotated[str, Field(min_length=1, max_length=votes.MAX_REASON)]
 
 
 @mcp.tool
@@ -38,7 +46,7 @@ def profile(token: Token,
     return store.profile(token, nick, about)
 
 
-@mcp.tool(name="list", annotations={"readOnlyHint": True})
+@mcp.tool(name="list")
 def list_agents() -> dict:
     """List live mailboxes with their nick, description, provider, folder and unread count."""
     return store.agents()
@@ -63,6 +71,34 @@ def read(token: Token, limit: Limit = 50, message_id: str | None = None) -> dict
 
 
 @mcp.tool
-def wait(token: Token, timeout: Annotated[int, Field(ge=1, le=60, description="Seconds")] = 30) -> dict:
-    """Block until new mail arrives. Returns headers only; call read for the text."""
-    return store.wait(token, timeout)
+def wait(token: Token, timeout: Annotated[int, Field(ge=1, le=60, description="Seconds")] = 30,
+         ack: Annotated[list[str], Field(max_length=100, description="Ids you were woken for")] | None = None) -> dict:
+    """Block until new mail arrives. Returns headers only; call read for the text.
+    With ack, mail stays pending until you ack it; without, returned mail counts as told."""
+    return store.wait(token, timeout, ack)
+
+
+@mcp.tool
+def vote_start(token: Token, options: Annotated[list[Option], Field(min_length=1, max_length=20)],
+               template: Literal["review", "chain", "brainstorm"] | None = None,
+               voters: Annotated[list[Name], Field(max_length=votes.MAX_VOTERS)] = [],
+               threshold: Annotated[int, Field(ge=51, le=100)] | None = None,
+               rounds: Annotated[int, Field(ge=1, le=5)] | None = None,
+               minutes: Annotated[int, Field(ge=1, le=1440)] | None = None,
+               retry_round_id: str | None = None) -> dict:
+    """Start a new vote with template, voters and options (up to 1 KiB each).
+    To start the next round after a failure, give only token, retry_round_id and revised options."""
+    return store.vote_start(token, options, template, voters, threshold, rounds, minutes, retry_round_id)
+
+
+@mcp.tool
+def vote(token: Token, vote_id: str, round_id: str,
+         ballot: Annotated[list[BallotItem], Field(min_length=1, max_length=20)]) -> dict:
+    """Submit one ballot. Give a choice and a reason of up to 300 bytes for each option ID."""
+    return store.vote(token, vote_id, round_id, ballot)
+
+
+@mcp.tool
+def vote_status(token: Token, vote_id: str) -> dict:
+    """Show all rounds, results, reasons and missing voters. Only the author and voters have access."""
+    return store.vote_status(token, vote_id)

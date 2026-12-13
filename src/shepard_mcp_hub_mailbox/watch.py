@@ -21,6 +21,7 @@ from fastmcp.exceptions import ToolError
 from websockets.asyncio.client import unix_connect
 
 from .hook import ROOT, pidfile
+from .votes import SKILL_SENDERS
 
 log = logging.getLogger("shepard.mailbox.watch")
 
@@ -40,6 +41,9 @@ def alive(pid):
 NOTICE = ("Shepard mailbox: new mail from {sender}, id {id}. "
           "Call mailbox_read with this message_id, then mailbox_reply if it needs an answer. "
           "If it is already read, ignore this notice.")
+# Vote mail: mailbox_reply cannot cast a ballot, so the skill says what to do.
+VOTE_NOTICE = ("Shepard mailbox: vote mail from {sender}, id {id}. Call mailbox_read with this message_id. "
+               "If it is already read, ignore this notice. Then use the {sender} skill.")
 
 
 def wake_claude(notice):
@@ -83,24 +87,30 @@ async def wake(provider, session_id, message):
     """Tell the agent it has mail; only the header goes in. False: try again on the next loop."""
     log.info("mail %s from %s", message["id"], message["sender"])
     try:
+        notice = (VOTE_NOTICE if message["sender"] in SKILL_SENDERS else NOTICE).format(**message)
         if provider == "claude":
-            wake_claude(NOTICE.format(**message))
+            wake_claude(notice)
         elif provider == "codex":
-            return await wake_codex(session_id, NOTICE.format(**message))
+            return await wake_codex(session_id, notice)
     except Exception as e:
         log.warning("wake failed, dropped: %r", e)
     return True
 
 
 async def watch(hub, token, provider, session_id, pid):
-    pending = []  # notices for a busy Codex thread
+    acked = []  # woken for these; the next wait marks them told, the rest stays pending on the server
     while alive(pid):
         try:
             async with hub:
                 while alive(pid):
-                    args = {"token": token, "timeout": 5 if pending else 30}
-                    pending += (await hub.call_tool("mailbox_wait", args)).data["messages"]
-                    pending = [m for m in pending if not await wake(provider, session_id, m)]
+                    args = {"token": token, "timeout": 30, "ack": acked}
+                    messages = (await hub.call_tool("mailbox_wait", args)).data["messages"]
+                    acked = [m["id"] for m in messages if await wake(provider, session_id, m)]
+                    if messages and not acked:
+                        # Busy Codex thread: retry later. Ack first, without sleeping: a watcher
+                        # restart before the ack wakes again (at-least-once; the notice says to
+                        # ignore mail that is already read).
+                        await asyncio.sleep(5)
         except ToolError:
             raise  # token rotated or expired: a newer watcher or nobody owns this session now
         except Exception as e:
