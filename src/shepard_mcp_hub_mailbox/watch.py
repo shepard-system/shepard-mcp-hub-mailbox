@@ -14,9 +14,11 @@ import socket
 import sys
 from contextlib import suppress
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
+from websockets.asyncio.client import unix_connect
 
 from .hook import ROOT, pidfile
 
@@ -36,7 +38,8 @@ def alive(pid):
 
 
 NOTICE = ("Shepard mailbox: new mail from {sender}, id {id}. "
-          "Call mailbox_read with this message_id, then mailbox_reply if it needs an answer.")
+          "Call mailbox_read with this message_id, then mailbox_reply if it needs an answer. "
+          "If it is already read, ignore this notice.")
 
 
 def wake_claude(notice):
@@ -49,24 +52,55 @@ def wake_claude(notice):
         sock.sendall("".join(json.dumps(f) + "\n" for f in frames).encode())
 
 
-def wake(provider, message):
-    """Tell the agent it has mail. Only the header goes in: the text stays behind mailbox_read."""
+async def rpc(ws, request_id, method, params):
+    """One JSON-RPC call to the Codex app-server; skips its notifications."""
+    await ws.send(json.dumps({"id": request_id, "method": method, "params": params}))
+    while True:
+        response = json.loads(await ws.recv())
+        if response.get("id") == request_id and "method" not in response:
+            if "error" in response:
+                raise RuntimeError(f"{method} failed: {response['error'].get('message')}")
+            return response["result"]
+
+
+async def wake_codex(thread, notice):
+    """Start a turn in our own Codex thread through the local app-server. False: thread busy, retry."""
+    home = Path(os.getenv("CODEX_HOME") or "~/.codex").expanduser()
+    path = home / "app-server-control" / "app-server-control.sock"
+    async with asyncio.timeout(12), unix_connect(path=str(path), uri="ws://localhost/rpc") as ws:
+        await rpc(ws, 1, "initialize", {"clientInfo": {"name": "shepard_mailbox", "version": "0.1.0"},
+                                        "capabilities": {}})
+        await ws.send(json.dumps({"method": "initialized", "params": {}}))
+        thread_info = await rpc(ws, 2, "thread/read", {"threadId": thread, "includeTurns": False})
+        if thread_info["thread"]["status"]["type"] != "idle":
+            return False
+        # Never replayed: a lost reply may still have started a paid turn.
+        await rpc(ws, 3, "turn/start", {"threadId": thread, "input": [{"type": "text", "text": notice}]})
+        return True
+
+
+async def wake(provider, session_id, message):
+    """Tell the agent it has mail; only the header goes in. False: try again on the next loop."""
     log.info("mail %s from %s", message["id"], message["sender"])
     try:
         if provider == "claude":
             wake_claude(NOTICE.format(**message))
-    except (OSError, KeyError) as e:
-        log.warning("wake failed: %r", e)
+        elif provider == "codex":
+            return await wake_codex(session_id, NOTICE.format(**message))
+    except Exception as e:
+        log.warning("wake failed, dropped: %r", e)
+    return True
 
 
-async def watch(hub, token, provider, pid):
+async def watch(hub, token, provider, session_id, pid):
+    pending = []  # notices for a busy Codex thread
     while alive(pid):
         try:
             async with hub:
                 while alive(pid):
-                    result = await hub.call_tool("mailbox_wait", {"token": token, "timeout": 30})
-                    for message in result.data["messages"]:
-                        wake(provider, message)
+                    args = {"token": token, "timeout": 5 if pending else 30}
+                    pending += (await hub.call_tool("mailbox_wait", args)).data["messages"]
+                    pending = [m for m in pending if not await wake(provider, session_id, m)]
         except ToolError:
             raise  # token rotated or expired: a newer watcher or nobody owns this session now
         except Exception as e:
@@ -78,7 +112,7 @@ async def run(provider, session_id, pid, token):
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     hub = Client(os.environ["SHEPARD_HUB_URL"], auth=os.environ["SHEPARD_HUB_TOKEN"])
     try:
-        await watch(hub, token, provider, pid)
+        await watch(hub, token, provider, session_id, pid)
     finally:
         with suppress(Exception):
             async with hub:
@@ -90,9 +124,10 @@ def main():
     provider, session_id, pid = sys.argv[1], sys.argv[2], int(sys.argv[3])
     token = sys.stdin.read().strip()
     handler = RotatingFileHandler(ROOT / "watch.log", maxBytes=1_000_000, backupCount=1)
-    logging.basicConfig(level=logging.INFO, handlers=[handler],
+    # Libraries log at WARNING (httpx would add a line per request); our own logger at INFO.
+    logging.basicConfig(level=logging.WARNING, handlers=[handler],
                         format=f"%(asctime)s {os.getpid()} %(levelname)s %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)  # one INFO line per request otherwise
+    log.setLevel(logging.INFO)
     with open(pidfile(session_id), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         lock.write(str(os.getpid()))

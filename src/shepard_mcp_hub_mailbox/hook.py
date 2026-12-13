@@ -1,4 +1,6 @@
-"""Agent hook: `shepard-mailbox hook claude|codex`, hook JSON on stdin. Needs SHEPARD_HUB_URL, SHEPARD_HUB_TOKEN.
+"""Agent hook: `shepard-mailbox hook claude|codex`, hook JSON on stdin.
+
+SHEPARD_HUB_URL and SHEPARD_HUB_TOKEN come from the environment or ~/.shepard/hub.env (KEY=value lines, 0600).
 
 SessionStart registers the session, (re)starts its watcher and prints the mailbox name and token into
 the agent context. SessionEnd stops the watcher, which unregisters itself. A hook never fails the session."""
@@ -57,8 +59,17 @@ def start(provider, event):
     print(CONTEXT.format(**reg))
 
 
+def load_env():
+    with suppress(FileNotFoundError), open(ROOT.parent / "hub.env") as f:
+        for line in f:
+            key, _, value = line.strip().partition("=")
+            if key.startswith("SHEPARD_HUB_"):
+                os.environ.setdefault(key, value)
+
+
 def main():
     try:
+        load_env()
         _, command, provider = sys.argv
         event = json.load(sys.stdin)
         if command != "hook" or provider not in ("claude", "codex"):
