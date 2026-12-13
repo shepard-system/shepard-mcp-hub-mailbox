@@ -6,9 +6,11 @@ SIGTERM, and unregisters on the way out."""
 
 import asyncio
 import fcntl
+import json
 import logging
 import os
 import signal
+import socket
 import sys
 from contextlib import suppress
 from logging.handlers import RotatingFileHandler
@@ -33,8 +35,28 @@ def alive(pid):
     return True
 
 
+NOTICE = ("Shepard mailbox: new mail from {sender}, id {id}. "
+          "Call mailbox_read with this message_id, then mailbox_reply if it needs an answer.")
+
+
+def wake_claude(notice):
+    """Post to our own Claude session's socket: Claude documents this for scripts its hooks start."""
+    frames = [{"type": "auth", "token": os.environ["CLAUDE_CODE_MESSAGING_TOKEN"]},
+              {"type": "user", "message": {"role": "user", "content": notice}}]
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(5)
+        sock.connect(os.environ["CLAUDE_CODE_MESSAGING_SOCKET"])
+        sock.sendall("".join(json.dumps(f) + "\n" for f in frames).encode())
+
+
 def wake(provider, message):
-    log.info("mail %s from %s for %s session", message["id"], message["sender"], provider)  # T4/T5
+    """Tell the agent it has mail. Only the header goes in: the text stays behind mailbox_read."""
+    log.info("mail %s from %s", message["id"], message["sender"])
+    try:
+        if provider == "claude":
+            wake_claude(NOTICE.format(**message))
+    except (OSError, KeyError) as e:
+        log.warning("wake failed: %r", e)
 
 
 async def watch(hub, token, provider, pid):
