@@ -77,6 +77,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert me(b["name"])["nick"] is None
     assert me(s.register("codex", "session-d00000", "/w/pd")["name"])["nick"] is None  # provider is in the key
 
+    # /clear: a new session of the same provider and folder takes the nick over; anyone else is refused.
+    old, new = (s.register("codex", f"session-{i}00000", "/w/x") for i in "ef")
+    s.profile(old["token"], "smith", "")
+    assert fails(lambda: s.profile(a["token"], "smith", ""))
+    s.profile(new["token"], "smith", "")
+    assert (me(old["name"])["nick"], me(new["name"])["nick"]) == (None, "smith")
+
     # Old databases: existing profiles are copied once the table exists.
     with s.db() as db:
         db.execute("DROP TABLE profiles")

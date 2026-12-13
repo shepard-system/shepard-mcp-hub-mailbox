@@ -132,11 +132,16 @@ class Store(votes.Votes):
         with self.db() as db:
             me = self._me(db, token)
             try:
+                # /clear: the old session holds the nick until its SessionEnd (Codex: 60 s later).
+                # Same provider and folder may take it over; anyone else gets "taken".
+                db.execute("UPDATE agents SET nick=NULL WHERE nick=? AND name!=? AND (provider, cwd)="
+                           "(SELECT provider, cwd FROM agents WHERE name=?)", (nick, me, me))
                 db.execute("UPDATE agents SET nick=?, about=? WHERE name=?", (nick, about, me))
                 db.execute("INSERT OR REPLACE INTO profiles SELECT provider, session_id, nick, about, ? "
                            "FROM agents WHERE name=?", (time.time(), me))
             except sqlite3.IntegrityError:
-                raise ToolError(f"{nick} is taken by another live agent") from None
+                holder = db.execute("SELECT name FROM agents WHERE nick=?", (nick,)).fetchone()["name"]
+                raise ToolError(f"{nick} is taken by live agent {holder}") from None
         return {"name": me, "nick": nick, "about": about}
 
     def agents(self):
