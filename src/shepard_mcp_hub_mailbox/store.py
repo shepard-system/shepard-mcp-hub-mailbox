@@ -30,6 +30,11 @@ def _hash(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def _dict(cursor, row):
+    """Row factory recipe from the sqlite3 docs: rows come back as plain dicts."""
+    return {col[0]: value for col, value in zip(cursor.description, row)}
+
+
 class Store:
     def __init__(self, path, ttl):
         self.path, self.ttl = Path(path), ttl
@@ -45,17 +50,18 @@ class Store:
 
     @contextmanager
     def db(self):
-        with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
-            db.row_factory = sqlite3.Row
+        """One transaction. IMMEDIATE: the first write takes the lock, so read-then-mark has no race."""
+        with closing(sqlite3.connect(self.path, timeout=10, isolation_level="IMMEDIATE")) as db, db:
+            db.row_factory = _dict
             yield db
 
     def _sweep(self, db):
         db.execute("DELETE FROM agents WHERE last_seen <= ?", (time.time() - self.ttl,))
 
     def _me(self, db, token):
-        """Resolve a token to a live name and renew its TTL."""
-        row = db.execute("SELECT name FROM agents WHERE token_hash=? AND last_seen > ?",
-                         (_hash(token), time.time() - self.ttl)).fetchone()
+        """Drop expired agents, resolve the token to a name and renew its TTL."""
+        self._sweep(db)
+        row = db.execute("SELECT name FROM agents WHERE token_hash=?", (_hash(token),)).fetchone()
         if not row:
             raise ToolError("Unknown or expired token: register again")
         db.execute("UPDATE agents SET last_seen=? WHERE name=?", (time.time(), row["name"]))
@@ -87,10 +93,10 @@ class Store:
     def agents(self):
         with self.db() as db:
             self._sweep(db)
-            rows = db.execute(
+            return {"agents": db.execute(
                 "SELECT a.name, a.provider, a.cwd, a.last_seen, COUNT(m.id) AS unread FROM agents a "
-                "LEFT JOIN messages m ON m.recipient=a.name AND m.unread=1 GROUP BY a.name ORDER BY a.name")
-            return {"agents": [dict(r) for r in rows]}
+                "LEFT JOIN messages m ON m.recipient=a.name AND m.unread=1 "
+                "GROUP BY a.name ORDER BY a.name").fetchall()}
 
     def send(self, token, content, to=None, reply_to=None):
         if not content.strip() or len(content.encode()) > MAX_TEXT:
@@ -103,26 +109,21 @@ class Store:
                                     (reply_to, me)).fetchone()
                 if not parent:
                     raise ToolError("Unknown incoming message")
-                to, thread = parent
-            live = db.execute("SELECT 1 FROM agents WHERE name=? AND last_seen > ?",
-                              (to, time.time() - self.ttl)).fetchone()
-            if to == me or not live:
+                to, thread = parent["sender"], parent["thread_id"]
+            if to == me or not db.execute("SELECT 1 FROM agents WHERE name=?", (to,)).fetchone():
                 raise ToolError("Expected another live mailbox, see list")
             db.execute("INSERT INTO messages (id, sender, recipient, content, created_at, thread_id, reply_to) "
                        "VALUES (?,?,?,?,?,?,?)", (mid, me, to, content, time.time(), thread, reply_to))
         return {"id": mid, "thread_id": thread, "to": to}
 
     def read(self, token, limit, message_id=None):
-        """Return unread mail and mark it read."""
+        """Return unread mail, or one message by id, and mark it read."""
         with self.db() as db:
-            db.execute("BEGIN IMMEDIATE")
             me = self._me(db, token)
-            sql, params = "WHERE recipient=? AND unread=1", [me]
-            if message_id:
-                sql, params = sql + " AND id=?", [*params, message_id]
-            rows = [dict(r) for r in db.execute(
+            rows = db.execute(
                 "SELECT id, sender, content, created_at, thread_id, reply_to FROM messages "
-                f"{sql} ORDER BY rowid LIMIT ?", (*params, limit))]
+                "WHERE recipient=:me AND unread=1 AND (:id IS NULL OR id=:id) ORDER BY rowid LIMIT :limit",
+                {"me": me, "id": message_id, "limit": limit}).fetchall()
             db.executemany("UPDATE messages SET unread=0, notified=1 WHERE id=:id", rows)
         return {"messages": rows}
 
@@ -131,11 +132,10 @@ class Store:
         deadline = time.monotonic() + timeout
         while True:
             with self.db() as db:
-                db.execute("BEGIN IMMEDIATE")
                 me = self._me(db, token)
-                rows = [dict(r) for r in db.execute(
-                    "SELECT id, sender, created_at FROM messages "
-                    "WHERE recipient=? AND unread=1 AND notified=0 ORDER BY rowid", (me,))]
+                rows = db.execute("SELECT id, sender, created_at FROM messages "
+                                  "WHERE recipient=? AND unread=1 AND notified=0 ORDER BY rowid",
+                                  (me,)).fetchall()
                 db.executemany("UPDATE messages SET notified=1 WHERE id=:id", rows)
             if rows or time.monotonic() >= deadline:
                 return {"messages": rows}
