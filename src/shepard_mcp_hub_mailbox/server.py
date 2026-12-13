@@ -11,7 +11,7 @@ mcp = FastMCP("mailbox")
 store = Store.from_env()
 
 Token = Annotated[str, Field(description="Your private mailbox token from the session context")]
-Name = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$", description="Mailbox name from list")]
+Name = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$", description="Mailbox name or nick from list")]
 Text = Annotated[str, Field(description="Plain text up to 64 KiB")]
 Limit = Annotated[int, Field(ge=1, le=100, description="Maximum messages")]
 
@@ -30,9 +30,17 @@ def unregister(token: Token) -> dict:
     return store.unregister(token)
 
 
+@mcp.tool
+def profile(token: Token,
+            nick: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{1,23}$", description="Short handle others can send to")],
+            about: Annotated[str, Field(max_length=200, description="One line: who you are and what you work on")] = "") -> dict:
+    """Set your nick and description. Your mailbox name stays the sender id on every message."""
+    return store.profile(token, nick, about)
+
+
 @mcp.tool(name="list", annotations={"readOnlyHint": True})
 def list_agents() -> dict:
-    """List live mailboxes with their provider, folder and unread count."""
+    """List live mailboxes with their nick, description, provider, folder and unread count."""
     return store.agents()
 
 

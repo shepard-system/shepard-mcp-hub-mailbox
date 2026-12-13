@@ -15,10 +15,12 @@ from uuid import uuid4
 from fastmcp.exceptions import ToolError
 
 MAX_TEXT = 65536
+PROVIDERS = ("claude", "codex", "generic")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS agents (
     name TEXT PRIMARY KEY, provider TEXT, session_id TEXT UNIQUE, cwd TEXT,
-    token_hash TEXT UNIQUE, last_seen REAL);
+    token_hash TEXT UNIQUE, last_seen REAL, nick TEXT, about TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS nicks ON agents(nick);
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY, sender TEXT, recipient TEXT, content TEXT, created_at REAL,
     thread_id TEXT, reply_to TEXT, unread INTEGER DEFAULT 1, notified INTEGER DEFAULT 0);
@@ -68,7 +70,7 @@ class Store:
         return row["name"]
 
     def register(self, provider, session_id, cwd):
-        """Idempotent per session: a repeated SessionStart keeps the name and rotates the token."""
+        """Idempotent per session: a repeated SessionStart keeps the name and nick, rotates the token."""
         sid = re.sub(r"[^a-zA-Z0-9]", "", session_id)
         if len(sid) < 6:
             raise ToolError("Expected a session id")
@@ -76,12 +78,13 @@ class Store:
         name, token = f"{provider}-{base}-{sid[-6:]}", secrets.token_urlsafe(24)
         with self.db() as db:
             self._sweep(db)
-            old = db.execute("SELECT name FROM agents WHERE session_id=?", (session_id,)).fetchone()
-            name = old["name"] if old else name
-            db.execute("DELETE FROM agents WHERE session_id=?", (session_id,))
             try:
-                db.execute("INSERT INTO agents VALUES (?,?,?,?,?,?)",
-                           (name, provider, session_id, cwd, _hash(token), time.time()))
+                name = db.execute(
+                    "INSERT INTO agents (name, provider, session_id, cwd, token_hash, last_seen) "
+                    "VALUES (?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET "
+                    "cwd=excluded.cwd, token_hash=excluded.token_hash, last_seen=excluded.last_seen "
+                    "RETURNING name", (name, provider, session_id, cwd, _hash(token), time.time())
+                ).fetchone()["name"]
             except sqlite3.IntegrityError:
                 raise ToolError(f"{name} belongs to another live session") from None
         return {"name": name, "token": token}
@@ -92,11 +95,23 @@ class Store:
             db.execute("DELETE FROM agents WHERE name=?", (name,))
         return {"name": name, "unregistered": True}
 
+    def profile(self, token, nick, about):
+        """Set a nick for addressing and a one-line description. The name stays the sender id."""
+        if nick.split("-")[0] in PROVIDERS:
+            raise ToolError("A nick must not look like a mailbox name")
+        with self.db() as db:
+            me = self._me(db, token)
+            try:
+                db.execute("UPDATE agents SET nick=?, about=? WHERE name=?", (nick, about, me))
+            except sqlite3.IntegrityError:
+                raise ToolError(f"{nick} is taken by another live agent") from None
+        return {"name": me, "nick": nick, "about": about}
+
     def agents(self):
         with self.db() as db:
             self._sweep(db)
             return {"agents": db.execute(
-                "SELECT a.name, a.provider, a.cwd, a.last_seen, COUNT(m.id) AS unread FROM agents a "
+                "SELECT a.name, a.nick, a.about, a.provider, a.cwd, a.last_seen, COUNT(m.id) AS unread FROM agents a "
                 "LEFT JOIN messages m ON m.recipient=a.name AND m.unread=1 "
                 "GROUP BY a.name ORDER BY a.name").fetchall()}
 
@@ -112,8 +127,10 @@ class Store:
                 if not parent:
                     raise ToolError("Unknown incoming message")
                 to, thread = parent["sender"], parent["thread_id"]
-            if to == me or not db.execute("SELECT 1 FROM agents WHERE name=?", (to,)).fetchone():
-                raise ToolError("Expected another live mailbox, see list")
+            row = db.execute("SELECT name FROM agents WHERE ? IN (name, nick)", (to,)).fetchone()
+            if not row or row["name"] == me:
+                raise ToolError("Expected another live mailbox name or nick, see list")
+            to = row["name"]
             db.execute("INSERT INTO messages (id, sender, recipient, content, created_at, thread_id, reply_to) "
                        "VALUES (?,?,?,?,?,?,?)", (mid, me, to, content, time.time(), thread, reply_to))
         return {"id": mid, "thread_id": thread, "to": to}
