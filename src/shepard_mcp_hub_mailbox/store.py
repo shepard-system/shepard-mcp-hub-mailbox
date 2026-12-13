@@ -74,6 +74,7 @@ class Store(votes.Votes):
 
     def register(self, provider, session_id, cwd):
         """Idempotent per session: a repeated SessionStart keeps the name and nick, rotates the token."""
+        self.close_overdue()
         sid = re.sub(r"[^a-zA-Z0-9]", "", session_id)
         if len(sid) < 6:
             raise ToolError("Expected a session id")
@@ -93,6 +94,7 @@ class Store(votes.Votes):
         return {"name": name, "token": token}
 
     def unregister(self, token):
+        self.close_overdue()
         with self.db() as db:
             name = self._me(db, token)
             db.execute("DELETE FROM agents WHERE name=?", (name,))
@@ -100,6 +102,7 @@ class Store(votes.Votes):
 
     def profile(self, token, nick, about):
         """Set a nick for addressing and a one-line description. The name stays the sender id."""
+        self.close_overdue()
         if nick.split("-")[0] in PROVIDERS:
             raise ToolError("A nick must not look like a mailbox name")
         with self.db() as db:
@@ -111,6 +114,7 @@ class Store(votes.Votes):
         return {"name": me, "nick": nick, "about": about}
 
     def agents(self):
+        self.close_overdue()
         with self.db() as db:
             self._sweep(db)
             return {"agents": db.execute(
@@ -125,6 +129,7 @@ class Store(votes.Votes):
 
     def send(self, token, content, to=(), reply_to=None):
         """New thread to 1-8 names or nicks, or reply-all in an existing thread. One copy per recipient."""
+        self.close_overdue()
         if not content.strip() or len(content.encode()) > MAX_TEXT:
             raise ToolError("Expected nonblank text up to 64 KiB")
         with self.db() as db:
@@ -157,6 +162,7 @@ class Store(votes.Votes):
 
     def read(self, token, limit, message_id=None):
         """Return unread mail, or one message by id, and mark it read."""
+        self.close_overdue()
         with self.db() as db:
             me = self._me(db, token)
             rows = db.execute(
@@ -168,16 +174,26 @@ class Store(votes.Votes):
                 r["members"] = self._members(db, r["thread_id"])
         return {"messages": rows}
 
-    def wait(self, token, timeout):
-        """Block until mail nobody was told about arrives. Headers only; never marks mail read."""
+    def wait(self, token, timeout, ack=None):
+        """Block until mail nobody was told about arrives. Headers only; never marks mail read.
+
+        ack=None (old watchers): returned mail counts as told. ack=[ids]: only those count as told;
+        the rest stays pending and comes back next call, so mail that went stale while the agent
+        was busy (read, or a closed vote round) never wakes it."""
         deadline = time.monotonic() + timeout
         while True:
+            self.close_overdue()  # watchers poll every second, so deadlines close on time
             with self.db() as db:
                 me = self._me(db, token)
+                db.executemany("UPDATE messages SET notified=1 WHERE id=? AND recipient=?",
+                               [(i, me) for i in ack or ()])
+                self._drop_stale(db, me)
                 rows = db.execute("SELECT id, sender, created_at FROM messages "
-                                  "WHERE recipient=? AND unread=1 AND notified=0 ORDER BY rowid",
-                                  (me,)).fetchall()
-                db.executemany("UPDATE messages SET notified=1 WHERE id=:id", rows)
+                                  "WHERE recipient=? AND unread=1 AND notified=0 ORDER BY rowid LIMIT 100",
+                                  (me,)).fetchall()  # 100 = the ack limit; the rest comes next call
+                if ack is None:
+                    db.executemany("UPDATE messages SET notified=1 WHERE id=:id", rows)
+            ack = ack and []  # applied once; keeps the mode
             if rows or time.monotonic() >= deadline:
                 return {"messages": rows}
             time.sleep(1)  # ponytail: 1 s polling; LISTEN/NOTIFY once Postgres replaces SQLite
