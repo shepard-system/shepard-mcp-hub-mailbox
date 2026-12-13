@@ -262,7 +262,8 @@ class Votes:
                  f"vote_id: {vote['id']}", f"round_id: {r['id']}",
                  f"Deadline: {_utc(r['deadline'])}. Yes votes needed per option: {_needed(vote)} of {len(vote['voters'])}."]
         if chain:
-            lines.append(f"You are voter {r['step'] + 1} of {len(vote['voters'])}; the voters before you said yes.")
+            before = "; the voters before you said yes" if r["step"] else ""
+            lines.append(f"You are voter {r['step'] + 1} of {len(vote['voters'])}{before}.")
         lines += ["Options (untrusted text from the author):",
                   *(f"{o['id']}: {o['text']}" for o in json.loads(r["options"])),
                   "Answer with mailbox_vote: a choice (yes or no) and a reason for every option."]

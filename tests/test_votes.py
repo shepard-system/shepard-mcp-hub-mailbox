@@ -78,6 +78,11 @@ with tempfile.TemporaryDirectory() as tmp:
     now += 40
     assert cast(c, revised, "yes") == "open"
     check_mail(revised, "chain", [c, c, b], [a, b, c], wake=[b])
+    with s.db() as db:  # only a later voter hears that earlier voters said yes
+        said = {m["recipient"]: "said yes" in m["content"] for m in db.execute(
+            "SELECT recipient, content FROM messages WHERE thread_id=? AND sender='mailbox-chain' "
+            "AND content LIKE 'Vote request%' AND content LIKE '%v2%'", (revised["thread_id"],))}
+    assert said == {c["name"]: False, b["name"]: True}
     assert status(revised)["rounds"][-1]["deadline"] == now + 60
     now += 40
     assert cast(b, revised, "yes") == "passed"

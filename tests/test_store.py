@@ -22,6 +22,13 @@ with tempfile.TemporaryDirectory() as tmp:
     a, b, c, d = (s.register("claude", f"session-{i}00000", f"/w/p{i}") for i in "abcd")
     s.profile(b["token"], "bee", "")
 
+    # Same session id: same provider keeps name and nick, another provider is refused.
+    again = s.register("claude", "session-b00000", "/w/pb")
+    assert again["name"] == b["name"] and fails(lambda: s.profile(b["token"], "bee", ""))
+    b = again
+    assert fails(lambda: s.register("codex", "session-b00000", "/w/pb"))
+    assert [x["nick"] for x in s.agents()["agents"] if x["name"] == b["name"]] == ["bee"]
+
     # Pair thread behaves as before.
     pair = s.send(a["token"], "hi", to=["bee"])
     assert [m["to"] for m in pair["sent"]] == [b["name"]]

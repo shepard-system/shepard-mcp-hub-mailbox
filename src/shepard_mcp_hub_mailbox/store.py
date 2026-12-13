@@ -83,14 +83,18 @@ class Store(votes.Votes):
         with self.db() as db:
             self._sweep(db)
             try:
-                name = db.execute(
+                row = db.execute(
                     "INSERT INTO agents (name, provider, session_id, cwd, token_hash, last_seen) "
                     "VALUES (?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET "
                     "cwd=excluded.cwd, token_hash=excluded.token_hash, last_seen=excluded.last_seen "
-                    "RETURNING name", (name, provider, session_id, cwd, _hash(token), time.time())
-                ).fetchone()["name"]
+                    "WHERE agents.provider=excluded.provider RETURNING name",
+                    (name, provider, session_id, cwd, _hash(token), time.time())
+                ).fetchone()
             except sqlite3.IntegrityError:
-                raise ToolError(f"{name} belongs to another live session") from None
+                row = None
+            if not row:
+                raise ToolError(f"{name} belongs to another live session")
+            name = row["name"]
         return {"name": name, "token": token}
 
     def unregister(self, token):
