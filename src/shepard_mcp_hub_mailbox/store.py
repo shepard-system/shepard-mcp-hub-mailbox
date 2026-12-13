@@ -76,6 +76,8 @@ class Store:
         name, token = f"{provider}-{base}-{sid[-6:]}", secrets.token_urlsafe(24)
         with self.db() as db:
             self._sweep(db)
+            old = db.execute("SELECT name FROM agents WHERE session_id=?", (session_id,)).fetchone()
+            name = old["name"] if old else name
             db.execute("DELETE FROM agents WHERE session_id=?", (session_id,))
             try:
                 db.execute("INSERT INTO agents VALUES (?,?,?,?,?,?)",
