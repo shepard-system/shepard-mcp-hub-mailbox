@@ -8,7 +8,7 @@ import re
 import secrets
 import sqlite3
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from uuid import uuid4
 
@@ -28,7 +28,12 @@ CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY, sender TEXT, recipient TEXT, content TEXT, created_at REAL,
     thread_id TEXT, reply_to TEXT, unread INTEGER DEFAULT 1, notified INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS inbox ON messages(recipient, unread, notified);
+CREATE TABLE IF NOT EXISTS profiles (
+    provider TEXT, session_id TEXT, nick TEXT, about TEXT, seen REAL, PRIMARY KEY(provider, session_id));
+INSERT OR IGNORE INTO profiles SELECT provider, session_id, nick, about, last_seen FROM agents
+    WHERE nick IS NOT NULL OR about IS NOT NULL;
 """
+PROFILE_DAYS = 30
 
 
 def _hash(token):
@@ -61,7 +66,13 @@ class Store(votes.Votes):
             yield db
 
     def _sweep(self, db):
-        db.execute("DELETE FROM agents WHERE last_seen <= ?", (time.time() - self.ttl,))
+        """Drop expired agents. A profile outlives its agent by PROFILE_DAYS, counted from the agent's death."""
+        now = time.time()
+        dead = "SELECT session_id FROM agents WHERE last_seen <= ?"
+        db.execute(f"UPDATE profiles SET seen=? WHERE session_id IN ({dead})", (now, now - self.ttl))
+        db.execute("DELETE FROM agents WHERE last_seen <= ?", (now - self.ttl,))
+        db.execute("DELETE FROM profiles WHERE seen <= ? AND session_id NOT IN (SELECT session_id FROM agents)",
+                   (now - PROFILE_DAYS * 86400,))
 
     def _me(self, db, token):
         """Drop expired agents, resolve the token to a name and renew its TTL."""
@@ -95,12 +106,21 @@ class Store(votes.Votes):
             if not row:
                 raise ToolError(f"{name} belongs to another live session")
             name = row["name"]
+            # A restarted session gets its profile back; a nick that a live agent took is not restored.
+            old = db.execute("SELECT nick, about FROM profiles WHERE provider=? AND session_id=?",
+                             (provider, session_id)).fetchone()
+            if old:
+                db.execute("UPDATE agents SET about=? WHERE name=?", (old["about"], name))
+                with suppress(sqlite3.IntegrityError):
+                    db.execute("UPDATE agents SET nick=? WHERE name=?", (old["nick"], name))
         return {"name": name, "token": token}
 
     def unregister(self, token):
         self.close_overdue()
         with self.db() as db:
             name = self._me(db, token)
+            db.execute("UPDATE profiles SET seen=? WHERE session_id=(SELECT session_id FROM agents WHERE name=?)",
+                       (time.time(), name))
             db.execute("DELETE FROM agents WHERE name=?", (name,))
         return {"name": name, "unregistered": True}
 
@@ -113,6 +133,8 @@ class Store(votes.Votes):
             me = self._me(db, token)
             try:
                 db.execute("UPDATE agents SET nick=?, about=? WHERE name=?", (nick, about, me))
+                db.execute("INSERT OR REPLACE INTO profiles SELECT provider, session_id, nick, about, ? "
+                           "FROM agents WHERE name=?", (time.time(), me))
             except sqlite3.IntegrityError:
                 raise ToolError(f"{nick} is taken by another live agent") from None
         return {"name": me, "nick": nick, "about": about}

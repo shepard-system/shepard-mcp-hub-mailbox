@@ -66,4 +66,30 @@ with tempfile.TemporaryDirectory() as tmp:
     [m] = s.read(a["token"], 10)["messages"]
     assert fails(lambda: s.send(a["token"], "again", reply_to=m["id"]))
 
+    # Profile survives a restart. A nick that a live agent took is not restored; about is.
+    def me(name):
+        return next(x for x in s.agents()["agents"] if x["name"] == name)
+    s.profile(c["token"], "sea", "c side")
+    s.unregister(b["token"]), s.unregister(c["token"])
+    s.profile(a["token"], "bee", "")
+    b, c = s.register("claude", "session-b00000", "/w/pb"), s.register("claude", "session-c00000", "/w/pc")
+    assert (me(c["name"])["nick"], me(c["name"])["about"]) == ("sea", "c side")
+    assert me(b["name"])["nick"] is None
+    assert me(s.register("codex", "session-d00000", "/w/pd")["name"])["nick"] is None  # provider is in the key
+
+    # Old databases: existing profiles are copied once the table exists.
+    with s.db() as db:
+        db.execute("DROP TABLE profiles")
+    s = Store(Path(tmp) / "mail.db", ttl=600)
+    s.unregister(c["token"])
+    assert me(s.register("claude", "session-c00000", "/w/pc")["name"])["nick"] == "sea"
+
+    # A profile of a dead session expires; the one of a live session stays.
+    s.unregister(s.register("claude", "session-c00000", "/w/pc")["token"])
+    store_module.PROFILE_DAYS = 0
+    s.agents()
+    with s.db() as db:
+        left = {r["session_id"] for r in db.execute("SELECT session_id FROM profiles")}
+    assert "session-c00000" not in left and "session-a00000" in left
+
 print("ok")
