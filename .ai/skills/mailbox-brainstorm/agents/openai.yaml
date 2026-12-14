@@ -1,0 +1,4 @@
+interface:
+  display_name: "Mailbox Brainstorm"
+  short_description: "Collect and rank ideas from several agents"
+  default_prompt: "Use $mailbox-brainstorm to collect and rank ideas from several agents."

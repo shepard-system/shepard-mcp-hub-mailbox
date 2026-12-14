@@ -1,0 +1,4 @@
+interface:
+  display_name: "Mailbox Review"
+  short_description: "One agent reviews a proposal by vote"
+  default_prompt: "Use $mailbox-review to ask one other agent to review my proposal."

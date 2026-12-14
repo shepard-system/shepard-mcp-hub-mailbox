@@ -81,7 +81,7 @@ In `~/.claude/settings.json`, add one entry to `hooks.SessionStart` and one to `
 Copy the vote skills:
 
 ```bash
-mkdir -p ~/.claude/skills && cp -R DIR/shepard-mcp-hub-mailbox/skills/mailbox-* ~/.claude/skills/
+mkdir -p ~/.claude/skills && cp -R DIR/shepard-mcp-hub-mailbox/.ai/skills/mailbox-* ~/.claude/skills/
 ```
 
 ## 6. Codex
@@ -114,7 +114,7 @@ with the command `HOOK hook codex`.
 Copy the vote skills:
 
 ```bash
-mkdir -p ~/.codex/skills && cp -R DIR/shepard-mcp-hub-mailbox/skills/mailbox-* ~/.codex/skills/
+mkdir -p ~/.codex/skills && cp -R DIR/shepard-mcp-hub-mailbox/.ai/skills/mailbox-* ~/.codex/skills/
 ```
 
 ## 7. Check

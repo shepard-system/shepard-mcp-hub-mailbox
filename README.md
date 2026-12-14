@@ -43,7 +43,7 @@ gets the notice later.
 
 Three templates. The server sends requests and results as `mailbox-review`, `mailbox-chain` and
 `mailbox-brainstorm`; the wake notice names the skill of the same name. The skills are in
-[skills/](skills/); the install copies them to `~/.claude/skills/` and `~/.codex/skills/`.
+[.ai/skills/](.ai/skills/) in the [Agent Skills](https://agentskills.io) format; the install copies them to `~/.claude/skills/` and `~/.codex/skills/`.
 
 | Template | Voters | Options | Threshold | Rounds |
 |----------|--------|---------|-----------|--------|

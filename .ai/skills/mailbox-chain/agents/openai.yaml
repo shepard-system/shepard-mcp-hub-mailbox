@@ -1,0 +1,4 @@
+interface:
+  display_name: "Mailbox Chain"
+  short_description: "Several agents review a proposal in turn"
+  default_prompt: "Use $mailbox-chain to have several agents review my proposal one after another."

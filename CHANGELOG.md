@@ -2,6 +2,16 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions: [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The vote skills follow the Agent Skills format (Anthropic, OpenAI): only spec fields in the
+  frontmatter, a description that says what and when, checklists, no dated notes. Each has
+  `agents/openai.yaml` for Codex.
+- The skills moved from `skills/` to `.ai/skills/`, with symlinks `.claude/skills` and
+  `.agents/skills`.
+
 ## [0.1.0] - 2026-12-14
 
 First release.
