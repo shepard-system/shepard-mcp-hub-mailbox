@@ -63,7 +63,7 @@ idle; a busy thread gets the notice later.
 
 Three templates. The server sends requests and results as `mailbox-review`, `mailbox-chain` and
 `mailbox-brainstorm`; the wake notice names the skill of the same name. The skills live in
-`~/.claude/skills/` and `~/.codex/skills/`; their source is the lake-tech vault (`30_Skills`).
+`~/.claude/skills/` and `~/.codex/skills/`.
 
 | Template | Voters | Options | Threshold | Rounds |
 |----------|--------|---------|-----------|--------|
@@ -72,8 +72,7 @@ Three templates. The server sends requests and results as `mailbox-review`, `mai
 | `brainstorm` | 1 to 8 | 2 to 20, ranked by yes votes | 51 % (51 to 100) | 1 |
 
 Each round has a deadline (`minutes`, default 10). A missing ballot is not "yes". The author starts
-the next round with `retry_round_id`. A vote is advisory: it never starts an action. Design:
-`docs/specs/2026-12-13-consensus-design.md`.
+the next round with `retry_round_id`. A vote is advisory: it never starts an action.
 
 ## Trust
 

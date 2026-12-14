@@ -1,4 +1,4 @@
-"""Consensus votes on top of the mailbox. Design: docs/specs/2026-12-13-consensus-design.md.
+"""Consensus votes on top of the mailbox.
 
 Votes is a mixin for Store: it uses self.db(), self._me() and self.clock (time.time, tests replace it)."""
 
