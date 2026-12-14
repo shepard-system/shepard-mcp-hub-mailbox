@@ -15,8 +15,8 @@ with a bearer token and mounts this server as `mailbox`, so tools are `mailbox_<
 - `votes.py`: the vote templates, mixed into `Store`.
 - `hook.py`: `shepard-mailbox hook claude|codex`, run by SessionStart/SessionEnd; starts and stops the watcher.
 - `watch.py`: one watcher per session; long-polls `mailbox_wait` and wakes its own session.
-- `skills/`: the vote skills for agents. Copies: the source is the Shepard knowledge lake. Do not edit
-  them here; change the lake, then copy the files unchanged.
+- `skills/`: the vote skills for agents, written by `scripts/skills_from_lake.py` from the Shepard
+  knowledge lake without lake metadata. Do not edit them here; change the lake, then run the script.
 - `INSTALL.md`: install steps for an agent. Update it with every change to the hook, the hub settings
   or the client configs.
 
