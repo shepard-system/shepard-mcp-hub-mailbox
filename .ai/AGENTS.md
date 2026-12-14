@@ -15,6 +15,10 @@ with a bearer token and mounts this server as `mailbox`, so tools are `mailbox_<
 - `votes.py`: the vote templates, mixed into `Store`.
 - `hook.py`: `shepard-mailbox hook claude|codex`, run by SessionStart/SessionEnd; starts and stops the watcher.
 - `watch.py`: one watcher per session; long-polls `mailbox_wait` and wakes its own session.
+- `skills/`: the vote skills for agents. Copies: the source is the Shepard knowledge lake. Do not edit
+  them here; change the lake, then copy the files unchanged.
+- `INSTALL.md`: install steps for an agent. Update it with every change to the hook, the hub settings
+  or the client configs.
 
 ## Rules
 
@@ -31,6 +35,12 @@ uv run python tests/test_votes.py
 uv run python tests/test_watch.py
 uv run python tests/test_server.py
 ```
+
+## Release
+
+1. Set the version in `pyproject.toml` and add its section to `CHANGELOG.md`.
+2. Commit, then tag `vX.Y.Z` and push the tag. The `Release` workflow checks that the tag matches
+   `pyproject.toml` and makes the GitHub release from the `CHANGELOG.md` section.
 
 ## Git
 
