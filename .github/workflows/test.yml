@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2  # no major tag: setup-uv publishes full versions only
       - run: uv sync --locked
       - name: Tests (each prints ok)
         run: for t in store votes watch server; do uv run python tests/test_$t.py; done
